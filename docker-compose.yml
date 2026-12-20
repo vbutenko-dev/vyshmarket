@@ -1,0 +1,95 @@
+x-postgres: &postgres
+  image: postgres:16
+  environment:
+    POSTGRES_PASSWORD: local
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  orders-db:
+    <<: *postgres
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+
+  payments-db:
+    <<: *postgres
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: market
+      RABBITMQ_DEFAULT_PASS: local
+    volumes:
+      - broker-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  orders:
+    build:
+      context: .
+      args:
+        SERVICE: orders
+    environment:
+      DATABASE_URL: postgres://postgres:local@orders-db:5432/postgres?sslmode=disable
+      AMQP_URL: amqp://market:local@rabbitmq:5672/
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    restart: on-failure
+
+  payments:
+    build:
+      context: .
+      args:
+        SERVICE: payments
+    environment:
+      DATABASE_URL: postgres://postgres:local@payments-db:5432/postgres?sslmode=disable
+      AMQP_URL: amqp://market:local@rabbitmq:5672/
+    depends_on:
+      payments-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    restart: on-failure
+
+  gateway:
+    build:
+      context: .
+      args:
+        SERVICE: gateway
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    environment:
+      ORDERS_URL: http://orders:8080
+      PAYMENTS_URL: http://payments:8080
+    depends_on:
+      - orders
+      - payments
+
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: source
+    environment:
+      TEST_DATABASE_URL: postgres://postgres:local@payments-db:5432/postgres?sslmode=disable
+    command: ["go", "test", "-race", "-v", "-count=1", "./..."]
+    depends_on:
+      payments-db:
+        condition: service_healthy
+
+volumes:
+  orders-data:
+  payments-data:
+  broker-data:
